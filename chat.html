@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>聊天</title>
+<style>
+  /* 实验B：输入区改用 contenteditable(plaintext-only)，尝试避开 textarea 在
+     老 WebKit 上中文 composition 的 reflow 风暴。依然零键盘监听。 */
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: Helvetica, Arial, sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+    background: #ffffff;
+    color: #111111;
+    padding: 8px;
+  }
+  #log { padding: 4px 0 12px 0; min-height: 120px; }
+  .msg {
+    margin: 6px 0; padding: 8px 10px; border-radius: 8px;
+    white-space: pre-wrap; word-wrap: break-word;
+  }
+  .me { background: #dbe7ff; }
+  .bot { background: #f0f0f0; }
+  .err { background: #ffe0e0; }
+  .who { font-size: 12px; color: #777777; margin-bottom: 2px; }
+  #bar { margin-top: 8px; }
+  #txt {
+    width: 100%;
+    min-height: 90px;
+    max-height: 240px;
+    overflow-y: auto;
+    font-size: 16px;
+    line-height: 1.5;
+    padding: 8px;
+    border: 1px solid #cccccc;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #111111;
+    -webkit-appearance: none;
+    display: block;
+    outline: none;
+  }
+  /* 输入区为空时显示提示（老 Safari 不支持 :empty 用 placeholder 时用 ::before） */
+  #txt:empty:before {
+    content: attr(data-placeholder);
+    color: #999999;
+  }
+  #send {
+    margin-top: 8px; width: 100%; height: 44px; font-size: 16px;
+    border: 0; border-radius: 8px; background: #0a5cff; color: #ffffff;
+  }
+  #send[disabled] { background: #999999; }
+  #resetbtn {
+    margin-top: 6px; width: 100%; height: 36px; font-size: 14px;
+    border: 1px solid #cccccc; border-radius: 8px; background: #f7f7f7; color: #333333;
+  }
+</style>
+</head>
+<body>
+<div id="log"></div>
+<div id="bar">
+  <div id="txt" contenteditable="true" data-placeholder="输入消息…"></div>
+  <button id="send" type="button" onclick="sendMsg()">发送</button>
+  <button id="resetbtn" type="button" onclick="newChat()">新对话</button>
+</div>
+<script>
+(function () {
+  "use strict";
+  /* 严格 ES5。输入区 contenteditable，打字过程中不挂任何键盘/输入监听。
+     点发送时才读取 innerText。 */
+
+  var userTag = "ipad-" + (new Date()).getTime();
+  var busy = false;
+
+  function $(id) { return document.getElementById(id); }
+
+  function nowTime() {
+    var d = new Date();
+    var h = d.getHours(), m = d.getMinutes();
+    if (h < 10) h = "0" + h;
+    if (m < 10) m = "0" + m;
+    return h + ":" + m;
+  }
+
+  function addMsg(cls, who, text) {
+    var log = $("log");
+    var wrap = document.createElement("div");
+    wrap.className = "msg " + cls;
+    if (who) {
+      var whoEl = document.createElement("div");
+      whoEl.className = "who";
+      whoEl.appendChild(document.createTextNode(who + " · " + nowTime()));
+      wrap.appendChild(whoEl);
+    }
+    var body = document.createElement("div");
+    body.appendChild(document.createTextNode(text));
+    wrap.appendChild(body);
+    log.appendChild(wrap);
+    if (wrap.scrollIntoView) wrap.scrollIntoView(false);
+    return wrap;
+  }
+
+  function getInputText() {
+    var el = $("txt");
+    var t = (el.innerText !== undefined && el.innerText !== null) ? el.innerText : el.textContent;
+    if (t === undefined || t === null) t = "";
+    return t;
+  }
+
+  function clearInput() {
+    var el = $("txt");
+    el.innerHTML = "";
+  }
+
+  function setBusy(b) {
+    busy = b;
+    $("send").disabled = b;
+  }
+
+  function sendMsg() {
+    if (busy) return;
+    var text = getInputText();
+    if (!text || /^\s*$/.test(text)) return;
+    clearInput();
+    addMsg("me", "我", text);
+
+    var waiting = addMsg("bot", "Agent", "…");
+    setBusy(true);
+
+    var payload = JSON.stringify({ text: text, user: userTag });
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/send", true);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.timeout = 200000;
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      setBusy(false);
+      if (waiting && waiting.parentNode) waiting.parentNode.removeChild(waiting);
+      if (xhr.status === 200) {
+        var reply = "";
+        try {
+          var data = JSON.parse(xhr.responseText);
+          reply = data.reply;
+          if (reply === undefined || reply === null) reply = "(空)";
+        } catch (e) {
+          reply = "[JSON解析失败] " + xhr.responseText.substring(0, 400);
+        }
+        addMsg("bot", "Agent", reply);
+      } else {
+        var errText = xhr.responseText ? xhr.responseText.substring(0, 400) : "(无响应)";
+        addMsg("err", "错误", "HTTP " + xhr.status + "\n" + errText);
+      }
+    };
+    xhr.ontimeout = function () {
+      setBusy(false);
+      if (waiting && waiting.parentNode) waiting.parentNode.removeChild(waiting);
+      addMsg("err", "错误", "超时（>200s）");
+    };
+    xhr.onerror = function () {
+      setBusy(false);
+      if (waiting && waiting.parentNode) waiting.parentNode.removeChild(waiting);
+      addMsg("err", "错误", "网络错误，请确认 bridge 在线");
+    };
+    try { xhr.send(payload); } catch (e) {
+      setBusy(false);
+      addMsg("err", "错误", "发送异常：" + e);
+    }
+  }
+
+  function newChat() {
+    var xhr = new XMLHttpRequest();
+    xhr.open("GET", "/api/reset", true);
+    try { xhr.send(); } catch (e) {}
+    userTag = "ipad-" + (new Date()).getTime();
+    $("log").innerHTML = "";
+  }
+})();
+</script>
+</body>
+</html>
